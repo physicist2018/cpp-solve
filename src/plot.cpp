@@ -379,6 +379,14 @@ std::string spectrumPlotPath(const std::string& base,
   return out + ext;
 }
 
+bool internalPlottingAvailable() {
+#ifdef CSOLVE_PLOT_INTERNAL
+  return true;
+#else
+  return false;
+#endif
+}
+
 bool gnuplotAvailable() {
   const int rc = std::system("gnuplot --version >/dev/null 2>&1");
   return rc == 0;

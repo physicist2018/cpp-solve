@@ -342,6 +342,45 @@ TEST(BatchEndToEnd) {
   CHECK(!fs::exists(outDir / "sphere_fraction.txt"));
 }
 
+TEST(StyledProfilesSvgIsSingleDocument) {
+  if (!gnuplotAvailable()) {
+    std::printf("SKIP StyledProfilesSvgIsSingleDocument: gnuplot not found\n");
+    return;
+  }
+  const fs::path dir = makeTempDir();
+  const fs::path out = dir / "styled.svg";
+  PlotOptions po;
+  po.format = "svg";
+  const std::vector<double> alt = {100.0, 200.0, 300.0, 400.0};
+  const std::vector<std::vector<double>> vals = {
+      {1.0, 2.0, 3.0, 4.0},
+      {4.0, 3.0, 2.0, 1.0},
+      {1.0, 1.5, 2.0, 2.5},
+  };
+  const std::vector<std::string> names = {"a", "b", "c"};
+  const std::vector<bool> dashed = {false, true, false};
+  CHECK(plotProfilesStyled(po, out.string(), "T", "X", 3, alt, vals, names,
+                           dashed, false));
+
+  std::ifstream in(out, std::ios::binary);
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  const std::string svg = ss.str();
+  auto count = [&](const std::string& needle) {
+    std::size_t n = 0;
+    for (std::size_t pos = 0;
+         (pos = svg.find(needle, pos)) != std::string::npos;
+         pos += needle.size())
+      ++n;
+    return n;
+  };
+  // `replot` used to append a whole new SVG document per series; browsers
+  // then reject the file with "XML declaration allowed only at the start".
+  CHECK(count("<?xml") == 1);
+  CHECK(count("<svg") == 1);
+  CHECK(count("</svg>") == 1);
+}
+
 TEST(MixtureKernels) {
   if (embedded::tables().empty()) {
     std::printf("SKIP MixtureKernels: no embedded data\n");

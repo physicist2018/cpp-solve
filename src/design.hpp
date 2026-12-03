@@ -6,6 +6,7 @@
 
 #include "basis.hpp"
 #include "kernels.hpp"
+#include "progress.hpp"
 
 namespace csolve {
 
@@ -50,6 +51,8 @@ Design designBuild(int nch, const std::vector<KTable>& kts,
                    const std::vector<double>& mIm,
                    const std::vector<double>& r0Grid,
                    const std::vector<double>& r1Grid, double minRatio,
-                   const DesignSpec& spec);
+                   const DesignSpec& spec,
+                   const CancelToken* cancel = nullptr,
+                   const FractionFn& progress = {});
 
 }  // namespace csolve

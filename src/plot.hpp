@@ -72,4 +72,7 @@ bool plotProfilesStyled(const PlotOptions& po, const std::string& outPath,
 
 bool gnuplotAvailable();
 
+// True when this build includes the native SVG backend.
+bool internalPlottingAvailable();
+
 }  // namespace csolve

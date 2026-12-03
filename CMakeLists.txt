@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(csolve VERSION 1.0.5 LANGUAGES CXX)
+project(csolve VERSION 1.0.6 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -23,6 +23,7 @@ option(CSOLVE_BUILD_TESTS "Build csolve tests" ON)
 option(CSOLVE_FETCH_EIGEN "Download Eigen if it is not installed" ON)
 option(CSOLVE_EMBED_BASES "Embed built-in tables into the binary" ON)
 option(CSOLVE_PLOT_INTERNAL "Native SVG plotting backend (Signalsmith plot)" ON)
+option(CSOLVE_BUILD_GUI "Build the Dear ImGui desktop application" OFF)
 
 # --- Eigen ---------------------------------------------------------------
 find_package(Eigen3 3.3 QUIET NO_MODULE)
@@ -106,6 +107,7 @@ add_library(csolve_core
   src/console.cpp
   src/report.cpp
   src/report_doc.cpp
+  src/service.cpp
   src/run.cpp
   src/embedded.cpp
   ${CSOLVE_EMBED_SRC}
@@ -144,9 +146,12 @@ if(CSOLVE_BUILD_TESTS)
     tests/test_pipeline.cpp
     tests/test_report.cpp
     tests/test_plot_internal.cpp
+    tests/test_service.cpp
+    tests/test_settings.cpp
+    gui/settings.cpp
   )
   target_link_libraries(csolve_tests PRIVATE csolve_core)
-  target_include_directories(csolve_tests PRIVATE tests)
+  target_include_directories(csolve_tests PRIVATE tests gui)
   target_compile_definitions(csolve_tests PRIVATE
     CSOLVE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
   if(CSOLVE_PLOT_INTERNAL)
@@ -156,4 +161,9 @@ if(CSOLVE_BUILD_TESTS)
     target_compile_options(csolve_tests PRIVATE /utf-8)
   endif()
   add_test(NAME csolve_tests COMMAND csolve_tests)
+endif()
+
+# --- GUI (Dear ImGui + ImPlot) ------------------------------------------
+if(CSOLVE_BUILD_GUI)
+  add_subdirectory(gui)
 endif()

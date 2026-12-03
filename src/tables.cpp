@@ -92,6 +92,74 @@ Spline logLogSpline(const std::vector<double>& xs, const std::vector<double>& ys
   return Spline(std::move(lx), std::move(ly));
 }
 
+// Shared tail of the text and binary parsers: validates the columns, builds
+// the log-log splines and fills a Table.
+ParsedTable finalizeTable(std::vector<double> xs,
+                          std::map<std::string, std::vector<double>> cols,
+                          const std::string& disp, bool extrapolate) {
+  const std::size_t n = xs.size();
+  if (n < 3)
+    throw std::runtime_error(disp + ": insufficient points (>= 3), found " +
+                             std::to_string(n));
+  for (std::size_t i = 1; i < n; ++i)
+    if (!(xs[i] > xs[i - 1]))
+      throw std::runtime_error(disp + ": x must be strictly increasing");
+  for (const auto& entry : cols)
+    if (entry.second.size() != n)
+      throw std::runtime_error(disp + ": " + entry.first +
+                               " column length mismatch");
+  for (const char* nm : {"Cext", "Cback"}) {
+    const auto it = cols.find(nm);
+    if (it == cols.end()) continue;
+    for (double v : it->second)
+      if (!(v > 0) || !isFinite(v))
+        throw std::runtime_error(disp + ": " + nm +
+                                 " cross sections must be > 0 and finite");
+  }
+
+  auto validS = [&](const std::string& nm) {
+    const auto it = cols.find(nm);
+    if (it == cols.end()) return false;
+    for (double v : it->second)
+      if (!(v > 0) || !isFinite(v)) return false;
+    return true;
+  };
+
+  double dxMax = 0.0;
+  for (std::size_t i = 1; i < n; ++i)
+    dxMax = std::max(dxMax, xs[i] - xs[i - 1]);
+
+  ParsedTable out;
+  Table& t = out.table;
+  t.x = std::move(xs);
+  t.xMin = t.x.front();
+  t.xMax = t.x.back();
+  t.extrapolate = extrapolate;
+  t.path = disp;
+  if (cols.find("Cext") != cols.end()) {
+    t.hasCext = true;
+    t.cext = std::move(cols["Cext"]);
+  }
+  if (cols.find("Cback") != cols.end()) {
+    t.hasCback = true;
+    t.cback = std::move(cols["Cback"]);
+  }
+  if (validS("S11")) {
+    t.hasS11 = true;
+    t.s11 = std::move(cols["S11"]);
+  }
+  if (validS("S22")) {
+    t.hasS22 = true;
+    t.s22 = std::move(cols["S22"]);
+  }
+  if (t.hasCext) t.spCext = logLogSpline(t.x, t.cext);
+  if (t.hasCback) t.spCback = logLogSpline(t.x, t.cback);
+  if (t.hasS11) t.spS11 = logLogSpline(t.x, t.s11);
+  if (t.hasS22) t.spS22 = logLogSpline(t.x, t.s22);
+  out.dxMax = dxMax;
+  return out;
+}
+
 struct TableColumns {
   std::map<std::string, int> ics, ixs;
   int ix = -1;
@@ -202,61 +270,38 @@ ParsedTable parseTable(const std::string& data, const std::string& disp,
     }
   }
 
-  const std::size_t n = xs.size();
-  if (n < 3)
-    throw std::runtime_error(disp + ": insufficient points (>= 3), found " +
-                             std::to_string(n));
-  for (std::size_t i = 1; i < n; ++i)
-    if (!(xs[i] > xs[i - 1]))
-      throw std::runtime_error(disp + ": x must be strictly increasing");
-  for (const char* nm : {"Cext", "Cback"}) {
-    if (tc.ics.at(nm) < 0) continue;
-    for (double v : cols[nm])
-      if (!(v > 0) || !isFinite(v))
-        throw std::runtime_error(disp + ": " + nm +
-                                 " cross sections must be > 0 and finite");
-  }
+  return finalizeTable(std::move(xs), std::move(cols), disp, extrapolate);
+}
 
-  auto validS = [&](const std::string& nm) {
-    if (tc.ics.at(nm) < 0) return false;
-    for (double v : cols[nm])
-      if (!(v > 0) || !isFinite(v)) return false;
-    return true;
+ParsedTable parseEmbeddedTable(const embedded::Entry& entry, bool extrapolate) {
+  const std::string disp = "embedded:" + std::string(entry.name);
+  const embedded::TableData& d = entry.table;
+  const std::size_t n = d.rows;
+  if (n == 0) throw std::runtime_error(disp + ": empty table");
+
+  std::vector<double> xs(n);
+  for (std::size_t i = 0; i < n; ++i)
+    xs[i] = embedded::decodeF64(d.grid + i * sizeof(double));
+
+  std::map<std::string, std::vector<double>> cols;
+  std::size_t off = 0;
+  auto load = [&](const char* name, std::uint8_t bit) {
+    if ((d.mask & bit) == 0) return;
+    std::vector<double> v(n);
+    for (std::size_t i = 0; i < n; ++i)
+      v[i] = static_cast<double>(
+          embedded::decodeF32(d.values + (off + i) * sizeof(float)));
+    off += n;
+    cols[name] = std::move(v);
   };
+  load("Cext", embedded::kColCext);
+  load("Cback", embedded::kColCback);
+  load("S11", embedded::kColS11);
+  load("S22", embedded::kColS22);
+  if (cols.empty())
+    throw std::runtime_error(disp + ": no cross-section columns");
 
-  double dxMax = 0.0;
-  for (std::size_t i = 1; i < n; ++i)
-    dxMax = std::max(dxMax, xs[i] - xs[i - 1]);
-
-  ParsedTable out;
-  Table& t = out.table;
-  t.x = xs;
-  t.xMin = xs.front();
-  t.xMax = xs.back();
-  t.extrapolate = extrapolate;
-  t.path = disp;
-  if (tc.ics.at("Cext") >= 0) {
-    t.hasCext = true;
-    t.cext = cols["Cext"];
-  }
-  if (tc.ics.at("Cback") >= 0) {
-    t.hasCback = true;
-    t.cback = cols["Cback"];
-  }
-  if (validS("S11")) {
-    t.hasS11 = true;
-    t.s11 = cols["S11"];
-  }
-  if (validS("S22")) {
-    t.hasS22 = true;
-    t.s22 = cols["S22"];
-  }
-  if (t.hasCext) t.spCext = logLogSpline(t.x, t.cext);
-  if (t.hasCback) t.spCback = logLogSpline(t.x, t.cback);
-  if (t.hasS11) t.spS11 = logLogSpline(t.x, t.s11);
-  if (t.hasS22) t.spS22 = logLogSpline(t.x, t.s22);
-  out.dxMax = dxMax;
-  return out;
+  return finalizeTable(std::move(xs), std::move(cols), disp, extrapolate);
 }
 
 double tableCrossSection(const Table& t, bool useCback, double x) {
@@ -360,13 +405,7 @@ std::vector<std::pair<double, double>> TableSource::collectAvailable() const {
     for (const embedded::Entry& e : embedded::tables()) {
       if (e.name.size() <= prefix.size()) continue;
       if (e.name.compare(0, prefix.size(), prefix) != 0) continue;
-      const std::string_view rest = e.name.substr(prefix.size());
-      const std::size_t slash = rest.find('/');
-      if (slash == std::string_view::npos) continue;
-      if (rest.substr(slash + 1) != std::string_view("data.txt")) continue;
-      double re = 0, im = 0;
-      if (!parseMDirname(std::string(rest.substr(0, slash)), re, im)) continue;
-      add(re, im);
+      add(e.re, e.im);
     }
   } else {
     std::error_code ec;
@@ -404,25 +443,20 @@ const Table& TableSource::get(double re, double im, bool extrapolate) {
         "/data.txt (compressed .gz tables are not supported)");
   }
 
-  std::string text;
-  std::string disp;
+  ParsedTable pt;
   if (backing_ == Backing::Embedded) {
     const auto entry = embedded::find(*where);
     if (!entry)
       throw std::runtime_error("embedded table not found: " + *where);
-    text.assign(entry->text);
-    disp = "embedded:" + *where;
+    pt = parseEmbeddedTable(*entry, extrapolate);
   } else {
     std::ifstream in(*where, std::ios::binary);
     if (!in)
       throw std::runtime_error("cross-section table file not found: " + *where);
     std::ostringstream ss;
     ss << in.rdbuf();
-    text = ss.str();
-    disp = *where;
+    pt = parseTable(ss.str(), *where, extrapolate);
   }
-
-  ParsedTable pt = parseTable(text, disp, extrapolate);
   if (pt.dxMax > 1.0 && !warnedDx_) {
     warnedDx_ = true;
     std::fprintf(stderr,

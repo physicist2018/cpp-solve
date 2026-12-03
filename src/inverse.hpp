@@ -7,6 +7,7 @@
 #include "common.hpp"
 #include "console.hpp"
 #include "design.hpp"
+#include "progress.hpp"
 
 namespace csolve {
 
@@ -56,6 +57,8 @@ struct DepolCons;
 Solutions scanVariants(const Design& d, const std::vector<double>& g1,
                        GammaSelect gammaSel, double gammaRel, double gammaMin,
                        double gammaMax, int nGamma, bool nonneg, bool relative,
-                       Console& con, const DepolCons* dc = nullptr);
+                       Console& con, const DepolCons* dc = nullptr,
+                       const CancelToken* cancel = nullptr,
+                       const FractionFn& progress = {});
 
 }  // namespace csolve

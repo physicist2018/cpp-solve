@@ -24,6 +24,13 @@ struct MeasurementInput {
 // Reads the Python/Go-compatible measurement JSON.
 MeasurementInput loadJsonInput(const std::string& path);
 
+// Same, from an in-memory document (`disp` is used in error messages).
+MeasurementInput parseJsonInput(const std::string& text,
+                                const std::string& disp);
+
+// Serializes an edited measurement input back to the documented JSON format.
+std::string measurementJsonText(const MeasurementInput& in);
+
 void writeJsonResult(const std::string& path, const Solutions& sols,
                      const Profile& p, const std::vector<Channel>& ch,
                      const std::vector<double>& g1,

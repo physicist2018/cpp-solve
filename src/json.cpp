@@ -299,14 +299,11 @@ std::string jnum(double v) {
   return buf;
 }
 
-MeasurementInput loadJsonInput(const std::string& path) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) throw std::runtime_error("failed to open file: " + path);
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  const JValue root = JsonParser(ss.str()).parse();
+MeasurementInput parseJsonInput(const std::string& text,
+                                const std::string& disp) {
+  const JValue root = JsonParser(text).parse();
   if (!root.isObject())
-    throw std::runtime_error("failed to parse input JSON " + path +
+    throw std::runtime_error("failed to parse input JSON " + disp +
                              ": root must be an object");
 
   MeasurementInput out;
@@ -353,6 +350,70 @@ MeasurementInput loadJsonInput(const std::string& path) {
     }
   }
   return out;
+}
+
+MeasurementInput loadJsonInput(const std::string& path) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) throw std::runtime_error("failed to open file: " + path);
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return parseJsonInput(ss.str(), path);
+}
+
+std::string measurementJsonText(const MeasurementInput& in) {
+  std::ostringstream o;
+  o << "{\n";
+  bool first = true;
+  auto comma = [&]() {
+    if (!first) o << ",\n";
+    first = false;
+  };
+  if (in.hasMRe || in.hasMIm) {
+    comma();
+    o << "  \"m\": {\"real\": " << jnum(in.hasMRe ? in.mRe : 0.0)
+      << ", \"imag\": " << jnum(in.hasMIm ? in.mIm : 0.0) << "}";
+  }
+  auto group = [&](const char* key, ChKind kind) {
+    std::vector<double> wl, coef;
+    for (std::size_t i = 0; i < in.channels.size(); ++i) {
+      if (in.channels[i].kind != kind) continue;
+      wl.push_back(in.channels[i].wlUm * 1e3);
+      coef.push_back(i < in.g1.size()
+                         ? in.g1[i]
+                         : std::numeric_limits<double>::quiet_NaN());
+    }
+    if (wl.empty()) return;
+    comma();
+    o << "  \"" << key << "\": {\"wavelengths_nm\": [";
+    for (std::size_t i = 0; i < wl.size(); ++i) {
+      if (i) o << ", ";
+      o << jnum(wl[i]);
+    }
+    o << "], \"coefficients\": [";
+    for (std::size_t i = 0; i < coef.size(); ++i) {
+      if (i) o << ", ";
+      o << jnum(coef[i]);
+    }
+    o << "]}";
+  };
+  group("backscatter", ChKind::Beta);
+  group("extinction", ChKind::Alpha);
+  if (!in.depWl.empty()) {
+    comma();
+    o << "  \"depolarization\": {\"wavelengths_nm\": [";
+    for (std::size_t i = 0; i < in.depWl.size(); ++i) {
+      if (i) o << ", ";
+      o << jnum(in.depWl[i] * 1e3);
+    }
+    o << "], \"coefficients\": [";
+    for (std::size_t i = 0; i < in.depVal.size(); ++i) {
+      if (i) o << ", ";
+      o << jnum(in.depVal[i]);
+    }
+    o << "]}";
+  }
+  o << "\n}\n";
+  return o.str();
 }
 
 void writeJsonResult(const std::string& path, const Solutions& sols,

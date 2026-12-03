@@ -1,7 +1,8 @@
 name: Release
 
-# Создаёт GitHub-релиз при пуше тега вида v1.2.3
-# (macOS arm64, Linux x86_64, Windows x86_64 / MinGW-w64).
+# Создаёт GitHub-релиз при пуше тега вида v1.2.3.
+# macOS arm64 и Windows x86_64 содержат csolve и csolve-gui с шрифтами;
+# Linux x86_64 — CLI.
 on:
   push:
     tags:
@@ -49,12 +50,15 @@ jobs:
           - name: linux-x86_64
             os: ubuntu-24.04
             archive: csolve-linux-x86_64.tar.gz
+            gui: "OFF"
           - name: macos-arm64
             os: macos-15
             archive: csolve-macos-arm64.tar.gz
+            gui: "ON"
           - name: windows-x86_64
             os: windows-latest
             archive: csolve-windows-x86_64.zip
+            gui: "ON"
     steps:
       - uses: actions/checkout@v4
 
@@ -86,6 +90,7 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCSOLVE_BUILD_GUI="${{ matrix.gui }}" \
             -DCSOLVE_VERSION_OVERRIDE="${{ needs.prepare.outputs.version }}"
 
       - name: Setup MSYS2/MinGW-w64 (Windows)
@@ -95,6 +100,7 @@ jobs:
           msystem: MINGW64
           update: false
           install: >-
+            git
             mingw-w64-x86_64-gcc
             mingw-w64-x86_64-cmake
             mingw-w64-x86_64-ninja
@@ -106,6 +112,7 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
+            -DCSOLVE_BUILD_GUI="${{ matrix.gui }}" \
             -DCSOLVE_VERSION_OVERRIDE="${{ needs.prepare.outputs.version }}" \
             -DCMAKE_EXE_LINKER_FLAGS="-static"
 
@@ -133,6 +140,11 @@ jobs:
         run: |
           mkdir -p dist/csolve
           cp build/csolve dist/csolve/
+          if [ "${{ matrix.gui }}" = "ON" ]; then
+            cp build/gui/csolve-gui dist/csolve/
+            mkdir -p dist/csolve/fonts
+            cp build/gui/fonts/* dist/csolve/fonts/
+          fi
           cp README.md LICENSE dist/csolve/
           tar -C dist -czf "${{ matrix.archive }}" csolve
 
@@ -142,6 +154,11 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path dist/csolve | Out-Null
           Copy-Item build/csolve.exe dist/csolve/
+          if ("${{ matrix.gui }}" -eq "ON") {
+            Copy-Item build/gui/csolve-gui.exe dist/csolve/
+            New-Item -ItemType Directory -Force -Path dist/csolve/fonts | Out-Null
+            Copy-Item build/gui/fonts/* dist/csolve/fonts/
+          }
           Copy-Item README.md, LICENSE dist/csolve/
           Compress-Archive -Path dist/csolve -DestinationPath "${{ matrix.archive }}" -Force
 

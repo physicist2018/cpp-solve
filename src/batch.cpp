@@ -585,6 +585,13 @@ struct BatchDepol {
 BatchInput parseBatchTxt(const std::string& path) {
   std::ifstream in(path, std::ios::binary);
   if (!in) throw std::runtime_error("failed to open file: " + path);
+  std::ostringstream ss;
+  ss << in.rdbuf();
+  return parseBatchText(ss.str(), path);
+}
+
+BatchInput parseBatchText(const std::string& text, const std::string& disp) {
+  std::istringstream in(text);
   BatchInput b;
   std::vector<ColSpec> specs;
   bool haveHeader = false, haveRow = false;
@@ -644,10 +651,37 @@ BatchInput parseBatchTxt(const std::string& path) {
     }
     haveRow = true;
   }
-  if (!haveHeader) throw std::runtime_error("file " + path + " is empty");
-  if (!haveRow) throw std::runtime_error("no altitude rows in file " + path);
+  if (!haveHeader) throw std::runtime_error("file " + disp + " is empty");
+  if (!haveRow)
+    throw std::runtime_error("no altitude rows in file " + disp);
   b.nAlt = static_cast<int>(b.alt.size());
   return b;
+}
+
+std::string batchText(const BatchInput& b) {
+  std::ostringstream o;
+  o << "Altitude";
+  for (const BatchChannel& ch : b.ch) {
+    if (!ch.name.empty()) {
+      o << ' ' << ch.name;
+    } else {
+      o << ' ' << (ch.kind == ChKind::Beta ? 'b' : 'a')
+        << formatG6(ch.wlUm * 1e3);
+    }
+  }
+  for (double wl : b.depWl) o << " dep" << formatG6(wl * 1e3);
+  o << '\n';
+  for (int i = 0; i < b.nAlt; ++i) {
+    o << formatG6(b.alt[static_cast<std::size_t>(i)]);
+    for (int j = 0; j < b.nch; ++j)
+      o << ' '
+        << formatG6(b.data[static_cast<std::size_t>(i * b.nch + j)]);
+    for (int j = 0; j < b.ndep; ++j)
+      o << ' '
+        << formatG6(b.dep[static_cast<std::size_t>(i * b.ndep + j)]);
+    o << '\n';
+  }
+  return o.str();
 }
 
 BatchInput thinBatchAltitudes(const BatchInput& b, double w, Console& c) {
@@ -805,7 +839,8 @@ void emitProfile(const Args& a, const std::string& outDir, double h,
                  const std::vector<CommonWl>& common, int nl, bool writeLidar,
                  Metrics& met, int hi, const DepolSet& ds, TableSource& src,
                  const MixtureData* mix,
-                 std::vector<ReportFigure>* reportFigures, Console& c) {
+                 std::vector<ReportFigure>* reportFigures, BatchResult* out,
+                 Console& c) {
   (void)mre;
   (void)mim;
   std::vector<double> measVals;
@@ -949,6 +984,18 @@ void emitProfile(const Args& a, const std::string& outDir, double h,
   c.printf("  altitude %s m: <m> = %.3f%+.3fj, N = %.3g cm^-3%s%s\n",
            formatG6(h).c_str(), prof.mRe, prof.mIm, prof.moments.NCm3,
            sStr.c_str(), dStr.c_str());
+
+  if (out != nullptr) {
+    BatchProfileResult bp;
+    bp.alt = h;
+    bp.g1 = g1;
+    bp.rawCount = rawCount;
+    bp.profile = prof;
+    bp.calcWl = calcWl;
+    bp.calcVals = calcVals;
+    bp.measVals = measVals;
+    out->profiles.push_back(std::move(bp));
+  }
 }
 
 bool anyFinite(const std::vector<std::vector<double>>& vals) {
@@ -1033,10 +1080,20 @@ std::vector<ReportTable> batchReportTables(const BatchInput& b,
 
 }  // namespace
 
-void runBatch(const Args& a, Console& c) {
+void runBatch(const Args& a, Console& c, BatchResult* out,
+              const CancelToken* cancel, const ProgressFn& progress) {
+  throwIfCancelled(cancel);
+  reportProgress(progress, Stage::Prepare, 0.0);
   BatchInput b = parseBatchTxt(a.batch);
   c.printf("batch processing: %s\n", a.batch.c_str());
   if (a.batchThin > 0) b = thinBatchAltitudes(b, a.batchThin, c);
+  if (out != nullptr) {
+    out->input = b;
+    out->alt = b.alt;
+    out->nAlt = b.nAlt;
+    out->nch = b.nch;
+    out->ndep = b.ndep;
+  }
   if (a.depolRatioCons && b.ndep == 0 && a.depolRatioExplicit)
     throw std::runtime_error(
         "option --depol-ratio-cons requires a dep<nm> column in the batch "
@@ -1077,8 +1134,11 @@ void runBatch(const Args& a, Console& c) {
   spec.regOrder = a.regOrder;
   spec.kernelOrder = a.kernelOrder;
   spec.sfrac = st.sfrac;
-  const Design design = designBuild(b.nch, st.kts, st.mRe, st.mIm, r0Grid,
-                                    r1Grid, a.minRatio, spec);
+  const Design design = designBuild(
+      b.nch, st.kts, st.mRe, st.mIm, r0Grid, r1Grid, a.minRatio, spec, cancel,
+      [&](double f) { reportProgress(progress, Stage::Design, 0.55 * f); });
+  throwIfCancelled(cancel);
+  reportProgress(progress, Stage::Design, 0.55);
   c.printf("  matrices A precomputed: %d windows x %d m\n", design.nW,
            design.nM);
   reportCondition(design, c);
@@ -1126,6 +1186,10 @@ void runBatch(const Args& a, Console& c) {
     std::vector<Solutions> per(static_cast<std::size_t>(b.nAlt));
     std::vector<std::vector<double>> depPen(static_cast<std::size_t>(b.nAlt));
     for (int h = 0; h < b.nAlt; ++h) {
+      throwIfCancelled(cancel);
+      reportProgress(progress, Stage::Scan,
+                     0.55 + 0.25 * (static_cast<double>(h) / std::max(1, b.nAlt)),
+                     "altitude " + formatG6(b.alt[static_cast<std::size_t>(h)]));
       const std::vector<double> g1(
           b.data.begin() + static_cast<std::ptrdiff_t>(h * b.nch),
           b.data.begin() + static_cast<std::ptrdiff_t>((h + 1) * b.nch));
@@ -1134,7 +1198,7 @@ void runBatch(const Args& a, Console& c) {
       per[static_cast<std::size_t>(h)] =
           scanVariants(design, g1, a.gammaSelect, a.gammaRel, a.gammaMin,
                        a.gammaMax, a.ngamma, a.nonneg, !a.absolute, c,
-                       cons ? &*cons : nullptr);
+                       cons ? &*cons : nullptr, cancel);
       if (per[static_cast<std::size_t>(h)].n == 0)
         throw std::runtime_error("no valid [r0, r1] window");
       if (bd.proj && bd.mode == DepolMode::Rank) {
@@ -1164,18 +1228,26 @@ void runBatch(const Args& a, Console& c) {
     applyLidarConstraint(a, per, b.alt, nl, a.lidarRatioW, a.lidarRatioIter, S,
                          depPen);
     for (int h = 0; h < b.nAlt; ++h) {
+      throwIfCancelled(cancel);
+      reportProgress(progress, Stage::Output,
+                     0.80 + 0.18 * (static_cast<double>(h) / std::max(1, b.nAlt)),
+                     "altitude " + formatG6(b.alt[static_cast<std::size_t>(h)]));
       const std::vector<double> g1(
           b.data.begin() + static_cast<std::ptrdiff_t>(h * b.nch),
           b.data.begin() + static_cast<std::ptrdiff_t>((h + 1) * b.nch));
       emitProfile(a, outDir, b.alt[static_cast<std::size_t>(h)], b, solveCh, g1,
                   per[static_cast<std::size_t>(h)], st.kts, st.mRe, st.mIm,
                   design.geom, st.r1MaxEff, common, nl, writeLidar, met, h,
-                  st.ds, *st.src, st.mix.get(), altitudeOut, c);
+                  st.ds, *st.src, st.mix.get(), altitudeOut, out, c);
     }
   } else {
     if (a.lidarRatioCons && b.nAlt < 2)
       c.printf("  [warning] --lidar-ratio-cons: at least 2 altitudes required\n");
     for (int h = 0; h < b.nAlt; ++h) {
+      throwIfCancelled(cancel);
+      reportProgress(progress, Stage::Scan,
+                     0.55 + 0.25 * (static_cast<double>(h) / std::max(1, b.nAlt)),
+                     "altitude " + formatG6(b.alt[static_cast<std::size_t>(h)]));
       const std::vector<double> g1(
           b.data.begin() + static_cast<std::ptrdiff_t>(h * b.nch),
           b.data.begin() + static_cast<std::ptrdiff_t>((h + 1) * b.nch));
@@ -1184,14 +1256,17 @@ void runBatch(const Args& a, Console& c) {
       Solutions sols =
           scanVariants(design, g1, a.gammaSelect, a.gammaRel, a.gammaMin,
                        a.gammaMax, a.ngamma, a.nonneg, !a.absolute, c,
-                       cons ? &*cons : nullptr);
+                       cons ? &*cons : nullptr, cancel);
       if (sols.n == 0) throw std::runtime_error("no valid [r0, r1] window");
       if (bd.proj && bd.mode == DepolMode::Rank)
         rankByDepol(sols, *bd.proj, bd.targets(h), bd.w);
+      reportProgress(progress, Stage::Output,
+                     0.80 + 0.18 * (static_cast<double>(h) / std::max(1, b.nAlt)),
+                     "altitude " + formatG6(b.alt[static_cast<std::size_t>(h)]));
       emitProfile(a, outDir, b.alt[static_cast<std::size_t>(h)], b, solveCh, g1,
                   sols, st.kts, st.mRe, st.mIm, design.geom, st.r1MaxEff,
                   common, nl, writeLidar, met, h, st.ds, *st.src,
-                  st.mix.get(), altitudeOut, c);
+                  st.mix.get(), altitudeOut, out, c);
     }
   }
 
@@ -1308,6 +1383,40 @@ void runBatch(const Args& a, Console& c) {
       doc.sections.push_back({"Графики по высотам", altitudeFigures});
     writeReportDoc(outDir, a.report, doc, c);
   }
+
+  if (out != nullptr) {
+    out->nl = nl;
+    out->err = met.err;
+    out->V = met.V;
+    out->Vc = met.Vc;
+    out->Vf = met.Vf;
+    out->rmf = met.rmf;
+    out->rmc = met.rmc;
+    out->rmo = met.rmo;
+    out->reff = met.reff;
+    out->Nc = met.Nc;
+    out->sgf = met.sgf;
+    out->sgc = met.sgc;
+    out->sgo = met.sgo;
+    out->mRe = met.mRe;
+    out->mIm = met.mIm;
+    out->S = met.S;
+    out->dpol = met.dpol;
+    out->dpolMeas = met.dpolMeas;
+    out->dpolWl = met.dpolWl;
+    out->dpolMeasWl = met.dpolMeasWl;
+    out->commonWlNm.resize(static_cast<std::size_t>(nl));
+    for (int k = 0; k < nl; ++k)
+      out->commonWlNm[static_cast<std::size_t>(k)] =
+          common[static_cast<std::size_t>(k)].wl * 1e3;
+    out->sfNumMean = met.sfNumMean;
+    out->sfNumLow = met.sfNumLow;
+    out->sfNumHigh = met.sfNumHigh;
+    out->sfVolMean = met.sfVolMean;
+    out->sfVolLow = met.sfVolLow;
+    out->sfVolHigh = met.sfVolHigh;
+  }
+  reportProgress(progress, Stage::Done, 1.0);
 }
 
 }  // namespace csolve

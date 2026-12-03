@@ -208,7 +208,8 @@ Vec solveGammaRows(const Mat& a, double gamma, const Vec& weights,
 Solutions scanVariants(const Design& d, const std::vector<double>& g1,
                        GammaSelect gammaSel, double gammaRel, double gammaMin,
                        double gammaMax, int nGamma, bool nonneg, bool relative,
-                       Console& con, const DepolCons* dc) {
+                       Console& con, const DepolCons* dc,
+                       const CancelToken* cancel, const FractionFn& progress) {
   Solutions out;
   out.monotone = d.monotone;
   out.bins = d.bins;
@@ -257,6 +258,8 @@ Solutions scanVariants(const Design& d, const std::vector<double>& g1,
   out.scale = scale;
 
   for (int t = 0; t < total; ++t) {
+    throwIfCancelled(cancel);
+    reportFraction(progress, static_cast<double>(t) / std::max(1, total));
     const int im = t / nw, iw = t % nw;
     Mat A = Mat::Zero(nch, nu);
     const double* blk = d.block(im, iw);
@@ -273,6 +276,7 @@ Solutions scanVariants(const Design& d, const std::vector<double>& g1,
     } else {
       double best = std::numeric_limits<double>::infinity();
       for (double gr : grel) {
+        throwIfCancelled(cancel);
         const double gk = gr * s0;
         double score = 0.0;
         if (gammaSel == GammaSelect::CV) {
@@ -338,6 +342,7 @@ Solutions scanVariants(const Design& d, const std::vector<double>& g1,
                    : d.sfrac[static_cast<std::size_t>(im)];
   }
 
+  reportFraction(progress, 1.0);
   sortSolutions(out.sol);
   return out;
 }

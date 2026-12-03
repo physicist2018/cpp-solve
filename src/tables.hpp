@@ -12,6 +12,10 @@
 
 #include "spline.hpp"
 
+namespace csolve::embedded {
+struct Entry;
+}
+
 namespace csolve {
 
 enum class ChKind { Alpha, Beta };
@@ -52,6 +56,7 @@ std::string mTableDirname(double re, double im);
 bool parseMDirname(const std::string& name, double& re, double& im);
 ParsedTable parseTable(const std::string& data, const std::string& disp,
                        bool extrapolate);
+ParsedTable parseEmbeddedTable(const embedded::Entry& entry, bool extrapolate);
 double tableCrossSection(const Table& t, bool useCback, double x);
 
 // Directory with mre_<re>_mim_<im>/data.txt subdirectories.
